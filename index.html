@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Airport to Hotel Guide</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --blue:#0b3d91; --green:#16a34a; --red:#d64545; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  #app { display:flex; flex-direction:column; height:100%; }
+  header { background:var(--blue); color:#fff; padding:10px 14px; font-weight:700; }
+  header small { display:block; font-weight:400; opacity:.8; }
+  #map { flex:1; min-height:200px; }
+  #panel { background:#fff; padding:12px 14px calc(12px + env(safe-area-inset-bottom)); box-shadow:0 -4px 14px rgba(0,0,0,.15); max-height:46%; overflow:auto; }
+  .row { display:flex; align-items:center; gap:14px; }
+  #arrow { width:64px; height:64px; flex:none; transition:transform .3s; }
+  #dist { font-size:28px; font-weight:800; line-height:1.1; }
+  #sub { color:#555; font-size:14px; }
+  #status { margin:8px 0; font-size:13px; color:#a15c00; }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+  button, a.btn { border:0; border-radius:10px; padding:12px 8px; font-size:15px; font-weight:600; text-align:center; text-decoration:none; color:#fff; background:var(--blue); }
+  button.green { background:var(--green); }
+  button.gray, a.gray { background:#e8edf3; color:#222; }
+  #steps { margin:10px 0 0; padding-left:20px; font-size:14px; }
+  #steps li { margin:4px 0; }
+  .card { background:#fff8e1; border:2px solid #f2b705; border-radius:10px; padding:8px 10px; margin-top:10px; font-size:15px; }
+  .card b { font-size:18px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>Airport → Hotel Guide <small id="destname"></small></header>
+  <div id="map"></div>
+  <div id="panel">
+    <div class="row">
+      <svg id="arrow" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="#eef3f8" stroke="#c5d0dc" stroke-width="3"/><polygon points="50,12 70,66 50,54 30,66" fill="#16a34a"/></svg>
+      <div>
+        <div id="dist">--</div>
+        <div id="sub">Waiting for GPS…</div>
+      </div>
+    </div>
+    <div id="status"></div>
+    <div class="btns">
+      <button class="green" id="start">Start / Locate me</button>
+      <button class="gray" id="recenter">Show route</button>
+      <a class="btn" id="amap" target="_blank" rel="noopener">Open in Amap 高德</a>
+      <a class="btn gray" id="gmaps" target="_blank" rel="noopener">Google / Apple Maps</a>
+    </div>
+    <div class="card" id="driver">
+      <div>Show the driver 请带我去:</div>
+      <b>厦航酒店(晋江国际机场店)</b><br>
+      晋江市和平中路181号 · Tel +86 595 8531 8888
+    </div>
+    <div style="font-size:12px;color:#666;margin-top:8px">Tip: tap anywhere on the map to move the destination pin if it looks wrong.</div>
+    <ol id="steps"></ol>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// ---- EDIT THESE if needed (WGS84 lat/lng). Hotel coords are approximate: verify on the map! ----
+const DEFAULT_DEST = { name: "Xiamen Air Hotel 厦航酒店", lat: 24.81, lng: 118.60 };
+const AIRPORT = { lat: 24.7993726, lng: 118.5946431 };
+// ----------------------------------------------------------------------------------------------
+
+let dest = DEFAULT_DEST;
+try { const s = JSON.parse(localStorage.getItem("dest")); if (s && s.lat) dest = s; } catch(e){}
+
+const $ = id => document.getElementById(id);
+$("destname").textContent = dest.name;
+
+const map = L.map("map").setView([AIRPORT.lat, AIRPORT.lng], 14);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom:19, attribution:"© OpenStreetMap" }).addTo(map);
+
+const destMarker = L.marker([dest.lat, dest.lng]).addTo(map).bindPopup(dest.name);
+let meMarker = null, routeLine = null, me = null, lastRouteAt = 0, watchId = null;
+
+map.on("click", e => {
+  dest = { name: "Custom destination", lat: e.latlng.lat, lng: e.latlng.lng };
+  localStorage.setItem("dest", JSON.stringify(dest));
+  destMarker.setLatLng(e.latlng);
+  $("destname").textContent = dest.name;
+  updateLinks(); lastRouteAt = 0; update();
+});
+
+function updateLinks() {
+  $("amap").href = `https://uri.amap.com/navigation?to=${dest.lng},${dest.lat},${encodeURIComponent(dest.name)}&mode=car&coordinate=wgs84&callnative=1`;
+  $("gmaps").href = /iPhone|iPad|Mac/.test(navigator.userAgent)
+    ? `https://maps.apple.com/?daddr=${dest.lat},${dest.lng}&dirflg=d`
+    : `https://www.google.com/maps/dir/?api=1&destination=${dest.lat},${dest.lng}&travelmode=driving`;
+}
+updateLinks();
+
+function toRad(d){return d*Math.PI/180}
+function haversine(a,b){
+  const R=6371000, dLat=toRad(b.lat-a.lat), dLng=toRad(b.lng-a.lng);
+  const x=Math.sin(dLat/2)**2+Math.cos(toRad(a.lat))*Math.cos(toRad(b.lat))*Math.sin(dLng/2)**2;
+  return 2*R*Math.asin(Math.sqrt(x));
+}
+function bearing(a,b){
+  const y=Math.sin(toRad(b.lng-a.lng))*Math.cos(toRad(b.lat));
+  const x=Math.cos(toRad(a.lat))*Math.sin(toRad(b.lat))-Math.sin(toRad(a.lat))*Math.cos(toRad(b.lat))*Math.cos(toRad(b.lng-a.lng));
+  return (Math.atan2(y,x)*180/Math.PI+360)%360;
+}
+const fmtDist = m => m < 1000 ? Math.round(m)+" m" : (m/1000).toFixed(1)+" km";
+
+async function fetchRoute() {
+  if (!me || Date.now()-lastRouteAt < 20000) return;
+  lastRouteAt = Date.now();
+  try {
+    const url = `https://router.project-osrm.org/route/v1/driving/${me.lng},${me.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson&steps=true`;
+    const r = await fetch(url); const j = await r.json();
+    if (j.code !== "Ok") throw new Error(j.code);
+    const rt = j.routes[0];
+    if (routeLine) map.removeLayer(routeLine);
+    routeLine = L.geoJSON(rt.geometry, { style:{ color:"#16a34a", weight:6 } }).addTo(map);
+    $("dist").textContent = fmtDist(rt.distance);
+    $("sub").textContent = `~${Math.max(1,Math.round(rt.duration/60))} min by car`;
+    $("steps").innerHTML = rt.legs[0].steps
+      .filter(s => s.maneuver)
+      .map(s => `<li>${s.maneuver.type==="arrive"?"Arrive at destination":(s.maneuver.modifier?s.maneuver.type+" "+s.maneuver.modifier:s.maneuver.type)}${s.name?" onto <b>"+s.name+"</b>":""} · ${fmtDist(s.distance)}</li>`).join("");
+    $("status").textContent = "";
+  } catch(e) {
+    $("status").textContent = "Route service unavailable. Showing straight-line direction. Use the Amap or Google/Apple button instead.";
+  }
+}
+
+function update() {
+  if (!me) return;
+  const d = haversine(me, dest);
+  if (!routeLine) { $("dist").textContent = fmtDist(d); $("sub").textContent = "straight-line distance"; }
+  const brg = bearing(me, dest);
+  const heading = (me.heading != null && !isNaN(me.heading)) ? me.heading : 0;
+  $("arrow").style.transform = `rotate(${brg - heading}deg)`;
+  if (d < 60) { $("dist").textContent = "You have arrived 🎉"; $("sub").textContent = ""; }
+  fetchRoute();
+}
+
+function onPos(p) {
+  me = { lat:p.coords.latitude, lng:p.coords.longitude, heading:p.coords.heading };
+  if (!meMarker) {
+    meMarker = L.circleMarker([me.lat, me.lng], { radius:9, color:"#fff", weight:3, fillColor:"#2563eb", fillOpacity:1 }).addTo(map);
+    map.fitBounds([[me.lat,me.lng],[dest.lat,dest.lng]], { padding:[40,40] });
+  } else meMarker.setLatLng([me.lat, me.lng]);
+  update();
+}
+function onErr(e) {
+  $("status").textContent = e.code===1 ? "Location blocked. Allow location for this site in browser settings." : "Can't get GPS yet. Go near a window or outdoors and try again.";
+}
+
+function start() {
+  if (!navigator.geolocation) { $("status").textContent = "This browser has no GPS support."; return; }
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  $("status").textContent = "Getting your location…";
+  watchId = navigator.geolocation.watchPosition(onPos, onErr, { enableHighAccuracy:true, maximumAge:5000, timeout:20000 });
+}
+$("start").onclick = start;
+$("recenter").onclick = () => { lastRouteAt = 0; update(); if (me) map.fitBounds([[me.lat,me.lng],[dest.lat,dest.lng]], { padding:[40,40] }); };
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+start();
+</script>
+</body>
+</html>
